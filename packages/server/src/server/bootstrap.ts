@@ -1145,6 +1145,11 @@ async function assemblePaseoDaemon({
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),
     );
   };
+  const unsubscribeAuthenticationProviders = pluginRuntime.subscribeAuthenticationProviders(
+    (providers) => {
+      providerSnapshotManager.invalidateProviders(providers);
+    },
+  );
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);
   const unsubscribeObservedUsage = agentManager.onUsageObserved((agentId, observation) =>
@@ -2329,6 +2334,7 @@ async function assemblePaseoDaemon({
       agentMcpTokens.clear();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
+      unsubscribeAuthenticationProviders();
       unsubscribePluginProviders();
       unsubscribeServiceTunnelStatus();
       await mcpServer.stop().catch(() => undefined);
@@ -2360,6 +2366,7 @@ async function assemblePaseoDaemon({
       // down, so plugin shutdown cannot withdraw a provider from under an agent
       // that is still open. Plugins themselves are stopped once every session
       // they serve has been closed, further down.
+      unsubscribeAuthenticationProviders();
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
       unsubscribeServiceTunnelStatus();

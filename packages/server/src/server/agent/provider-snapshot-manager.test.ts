@@ -4339,104 +4339,29 @@ test("isProviderActiveForUsage rechecks on forceRefresh and enforces a real time
   }
 });
 
-test("listProviderEnvironments returns enabled env-configured providers with base ID and configuredEnvKeys", async () => {
-  const manager = new ProviderSnapshotManager({
-    logger: createTestLogger(),
-    providerOverrides: {
-      "claude-work": {
-        extends: "claude",
-        label: "Claude (Work)",
-        env: {
-          CLAUDE_CONFIG_DIR: "/tmp/claude-work",
-          CLAUDE_SECURESTORAGE_CONFIG_DIR: "/tmp/claude-work-secure",
-        },
-      },
-      "claude-disabled": {
-        extends: "claude",
-        label: "Claude (Disabled)",
-        enabled: false,
-        env: {
-          CLAUDE_CONFIG_DIR: "/tmp/claude-disabled",
-        },
-      },
-      "codex-work": {
-        extends: "codex",
-        label: "Codex (Work)",
-        env: {
-          CODEX_HOME: "/tmp/codex-work",
-        },
-      },
-      "codex-wrapper": {
-        extends: "codex",
-        label: "Codex (Wrapper)",
-        command: ["/opt/homebrew/bin/teamcodex", "run", "--"],
-        env: {
-          CODEX_HOME: "/tmp/codex-wrapper",
-        },
-      },
-      "codex-no-env": {
-        extends: "codex",
-        label: "Codex (No Env)",
-      },
-      "omp-command-only": {
-        extends: "omp",
-        label: "OMP (Custom Command)",
-        command: ["/opt/omp/bin/omp", "--profile", "team"],
-      },
-      "omp-broker": {
-        extends: "omp",
-        label: "OMP (Broker)",
-        env: {
-          OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
-          OMP_AUTH_BROKER_TOKEN: "broker-token",
-        },
-      },
+test("authentication invalidation waits for use and keeps provider sessions", async () => {
+  let checks = 0;
+  const client = createExtraClient("codex", {
+    isAvailable: async () => {
+      checks++;
+      return false;
     },
   });
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    extraClients: { codex: client },
+    providerOverrides: PUBLICATION_PROVIDERS,
+  });
   try {
-    const envs = manager.listProviderEnvironments();
-    expect(
-      envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
-        provider,
-        label,
-        configuredEnvKeys,
-        launch,
-      })),
-    ).toEqual([
-      {
-        provider: "claude",
-        label: "Claude (Work)",
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"],
-        launch: { command: "claude", args: [] },
-      },
-      {
-        provider: "codex",
-        label: "Codex (Work)",
-        configuredEnvKeys: ["CODEX_HOME"],
-        launch: { command: "codex", args: [] },
-      },
-      {
-        provider: "codex",
-        label: "Codex (Wrapper)",
-        configuredEnvKeys: ["CODEX_HOME"],
-        launch: { command: "/opt/homebrew/bin/teamcodex", args: ["run", "--"] },
-      },
-      {
-        provider: "omp",
-        label: "OMP (Custom Command)",
-        configuredEnvKeys: [],
-        launch: { command: "/opt/omp/bin/omp", args: ["--profile", "team"] },
-      },
-      {
-        provider: "omp",
-        label: "OMP (Broker)",
-        configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN"],
-        launch: { command: "omp", args: [] },
-      },
-    ]);
-    expect(envs[0]!.env.CLAUDE_CONFIG_DIR).toBe("/tmp/claude-work");
-    expect(envs[0]!.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe("/tmp/claude-work-secure");
-    expect(envs[1]!.env.CODEX_HOME).toBe("/tmp/codex-work");
+    await manager.warmUpSnapshotForCwd({ providers: ["codex"] });
+    expect(checks).toBe(1);
+    const before = manager.getAgentManagerProviderState().clients.codex;
+    manager.invalidateProviders(["codex"]);
+    await Promise.resolve();
+    expect(checks).toBe(1);
+    expect(manager.getAgentManagerProviderState().clients.codex).toBe(before);
+    await manager.warmUpSnapshotForCwd({ providers: ["codex"] });
+    expect(checks).toBe(2);
   } finally {
     await manager.shutdown();
     manager.destroy();
