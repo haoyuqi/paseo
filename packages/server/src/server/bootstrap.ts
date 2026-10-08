@@ -472,6 +472,9 @@ export interface PaseoDaemon {
 }
 
 export interface PaseoDaemonDependencies {
+  authenticationOptions?: ConstructorParameters<
+    typeof import("./authentication/index.js").AuthenticationService
+  >[0];
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
   speechService?: SpeechService;
@@ -723,6 +726,7 @@ async function assemblePaseoDaemon({
   const tunnelManager = new TunnelManager({ logger });
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
     tunnelManager,
+    authenticationOptions: dependencies.authenticationOptions,
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,
       usageSession: (id) => agentManager.usageSession(id),
