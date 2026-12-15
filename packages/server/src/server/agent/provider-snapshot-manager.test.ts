@@ -4339,6 +4339,110 @@ test("isProviderActiveForUsage rechecks on forceRefresh and enforces a real time
   }
 });
 
+test("listProviderEnvironments returns enabled env-configured providers with base ID and configuredEnvKeys", async () => {
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      "claude-work": {
+        extends: "claude",
+        label: "Claude (Work)",
+        env: {
+          CLAUDE_CONFIG_DIR: "/tmp/claude-work",
+          CLAUDE_SECURESTORAGE_CONFIG_DIR: "/tmp/claude-work-secure",
+        },
+      },
+      "claude-disabled": {
+        extends: "claude",
+        label: "Claude (Disabled)",
+        enabled: false,
+        env: {
+          CLAUDE_CONFIG_DIR: "/tmp/claude-disabled",
+        },
+      },
+      "codex-work": {
+        extends: "codex",
+        label: "Codex (Work)",
+        env: {
+          CODEX_HOME: "/tmp/codex-work",
+        },
+      },
+      "codex-wrapper": {
+        extends: "codex",
+        label: "Codex (Wrapper)",
+        command: ["/opt/homebrew/bin/teamcodex", "run", "--"],
+        env: {
+          CODEX_HOME: "/tmp/codex-wrapper",
+        },
+      },
+      "codex-no-env": {
+        extends: "codex",
+        label: "Codex (No Env)",
+      },
+      "omp-command-only": {
+        extends: "omp",
+        label: "OMP (Custom Command)",
+        command: ["/opt/omp/bin/omp", "--profile", "team"],
+      },
+      "omp-broker": {
+        extends: "omp",
+        label: "OMP (Broker)",
+        env: {
+          OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+          OMP_AUTH_BROKER_TOKEN: "broker-token",
+        },
+      },
+    },
+  });
+  try {
+    const envs = manager.listProviderEnvironments();
+    expect(
+      envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
+        provider,
+        label,
+        configuredEnvKeys,
+        launch,
+      })),
+    ).toEqual([
+      {
+        provider: "claude",
+        label: "Claude (Work)",
+        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"],
+        launch: { command: "claude", args: [] },
+      },
+      {
+        provider: "codex",
+        label: "Codex (Work)",
+        configuredEnvKeys: ["CODEX_HOME"],
+        launch: { command: "codex", args: [] },
+      },
+      {
+        provider: "codex",
+        label: "Codex (Wrapper)",
+        configuredEnvKeys: ["CODEX_HOME"],
+        launch: { command: "/opt/homebrew/bin/teamcodex", args: ["run", "--"] },
+      },
+      {
+        provider: "omp",
+        label: "OMP (Custom Command)",
+        configuredEnvKeys: [],
+        launch: { command: "/opt/omp/bin/omp", args: ["--profile", "team"] },
+      },
+      {
+        provider: "omp",
+        label: "OMP (Broker)",
+        configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN"],
+        launch: { command: "omp", args: [] },
+      },
+    ]);
+    expect(envs[0]!.env.CLAUDE_CONFIG_DIR).toBe("/tmp/claude-work");
+    expect(envs[0]!.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe("/tmp/claude-work-secure");
+    expect(envs[1]!.env.CODEX_HOME).toBe("/tmp/codex-work");
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
 test("authentication invalidation waits for use and keeps provider sessions", async () => {
   let checks = 0;
   const client = createExtraClient("codex", {
@@ -4371,5 +4475,87 @@ test("authentication invalidation waits for use and keeps provider sessions", as
   } finally {
     await manager.shutdown();
     manager.destroy();
+  }
+});
+
+test("authentication invalidation clears persisted on_demand catalog cache", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-auth-cache-"));
+  const cachePath = join(cacheDir, "provider-catalogs.json");
+  let accountModel = "account-a-model";
+  const createRegistration = (): ProviderRegistration => ({
+    id: "on-demand-auth-plugin",
+    label: "On-demand auth plugin",
+    catalogRefresh: "on_demand",
+    getCatalogCacheKey: async () => "host",
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type === "catalog") {
+            listener?.({
+              type: "catalog",
+              requestId: input.requestId,
+              catalog: {
+                models: [{ id: accountModel, label: accountModel }],
+                modes: [],
+              },
+            });
+          }
+        },
+        async close() {},
+      };
+    },
+  });
+  const overrides = {
+    codex: { enabled: false },
+    claude: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const manager1 = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    catalogCachePath: cachePath,
+    providerOverrides: overrides,
+  });
+  let manager2: ProviderSnapshotManager | undefined;
+  try {
+    manager1.replacePluginProviders([createRegistration()]);
+    const entry1 = await manager1.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry1).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-a-model" })],
+    });
+
+    accountModel = "account-b-model";
+    manager1.invalidateProviders(["on-demand-auth-plugin"]);
+    await manager1.shutdown();
+    manager1.destroy();
+
+    manager2 = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      catalogCachePath: cachePath,
+      providerOverrides: overrides,
+    });
+    manager2.replacePluginProviders([createRegistration()]);
+    const entry2 = await manager2.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry2).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-b-model" })],
+    });
+  } finally {
+    await manager2?.shutdown();
+    manager2?.destroy();
+    await manager1.shutdown();
+    manager1.destroy();
+    rmSync(cacheDir, { recursive: true, force: true });
   }
 });
